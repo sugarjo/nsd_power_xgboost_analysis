@@ -936,6 +936,7 @@ done_batches = 0
 exists = True
 
 shuffles_per_batch = 8
+redo_shuffles = False   # True: recompute batches that already exist
 
 # while exists:
 #     batch_name = f'batch_{done_batches}_shuffle_shap_'
@@ -983,6 +984,10 @@ random_shifts = random_shifts + \
 random_shifts = random_shifts + \
     list(range(n - int(np.ceil((n_missing_values/2))), n))
 
+# the shuffle indices run from 1 to num_shuffles (random_shifts[0] is never used), so the
+# list needs num_shuffles + 1 entries; pad with the unused first shift so index num_shuffles exists
+while len(random_shifts) < num_shuffles + 1:
+    random_shifts.append(random_shifts[0])
 
 for curr_batch in range(num_batches):
 
@@ -995,6 +1000,16 @@ for curr_batch in range(num_batches):
     batch_filepath = os.path.join(savedir, batch_name + model_filename)
 
     file_path = Path(batch_filepath)
+
+    # batch already computed: read it and go on with the next (set redo_shuffles = True to recompute all)
+    if file_path.exists() and not redo_shuffles:
+        with open(file_path, 'rb') as f:
+            done = pickle.load(f)
+        for k in done['permutated_confusion_mat']:
+            shuffled_confusion_matrices.append(k)
+            shuffled_accuracies.append(np.trace(k) / np.sum(k))
+        print('Batch', batch, 'exists, loaded')
+        continue
 
     #if override_old or not file_path.exists():
         # do the shuffling in batche
