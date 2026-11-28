@@ -140,6 +140,29 @@ def objective(space):
     return {'loss': -roc, 'status': STATUS_OK}
 
 
+def shuffled_split(ind, shift):
+    # the train/test split of shuffle number ind (labels rolled within subject by shift),
+    # exactly as in shuffle_models, so saved shuffled models can be re-evaluated
+    shuffled_y = roll_within_subject(image_category, shift).astype(int)
+    shuffled_stratify = roll_within_subject(stratify_sessions, shift)
+    shuffled_subject_categories = roll_within_subject(subject_categories, shift)
+    s_train_X, s_test_X, s_train_y, s_test_y = train_test_split(
+        correct_df, shuffled_y, shuffled_subject_categories, stratify=shuffled_stratify, test_size=test_size,
+        random_state=ind)[:4]
+    return s_test_X, np.array(s_test_y).astype(int)-1
+
+
+def balanced_auc(y, proba):
+    # macro one-vs-one AUC: every pair of categories weighs the same, whatever the class sizes
+    return roc_auc_score(y, proba, average='macro', multi_class='ovo', labels=[0, 1, 2])
+
+
+def shuffle_auc(ind, shift, model):
+    # balanced AUC of a saved shuffled model on its own (shuffled) test set
+    s_test_X, s_test_y = shuffled_split(ind, shift)
+    return balanced_auc(s_test_y, model.predict_proba(s_test_X.loc[:, model.get_booster().feature_names]))
+
+
 def shuffle_models(ind, shift):
 
     # roll the y labels by a random number
@@ -196,9 +219,11 @@ def shuffle_models(ind, shift):
     shuffled_model.fit(s_fit_X, s_fit_y, verbose=False, sample_weight=s_fit_sample_weight, sample_weight_eval_set=(s_fit_sample_weight, s_eval_sample_weight),
                        eval_set=[(s_fit_X, s_fit_y), (s_eval_X, s_eval_y)])
 
-    s_test_pred = shuffled_model.predict(s_test_X)
+    s_test_proba = shuffled_model.predict_proba(s_test_X)
+    s_test_pred = s_test_proba.argmax(1)
 
-    shuffled_confusion_matrix = confusion_matrix(s_test_y, s_test_pred)
+    shuffled_confusion_matrix = confusion_matrix(s_test_y, s_test_pred, labels=[0, 1, 2])
+    shuffled_auc = balanced_auc(s_test_y, s_test_proba)
 
     # calculate shap values
     # shuffled_explainer = shap.TreeExplainer(shuffled_model, data=shuffled_train_X)
@@ -208,7 +233,7 @@ def shuffle_models(ind, shift):
     # compress_shaps(shuffled_shaps, shuffled_test_X, shuffled_test_y)
     compressed_shap_values = shuffled_shaps
 
-    return (shuffled_confusion_matrix, compressed_shap_values, shift, shuffled_model)
+    return (shuffled_confusion_matrix, compressed_shap_values, shift, shuffled_model, shuffled_auc)
 
 
 def compress_shaps(shaps, x_data, y_labels):
@@ -929,6 +954,7 @@ print('Shuffle!')
 
 shuffled_accuracies = []
 shuffled_confusion_matrices = []
+shuffled_aucs = []
 
 #first check how many iterations have been done
 done_iterations = 0
@@ -1008,6 +1034,19 @@ for curr_batch in range(num_batches):
         for k in done['permutated_confusion_mat']:
             shuffled_confusion_matrices.append(k)
             shuffled_accuracies.append(np.trace(k) / np.sum(k))
+        if 'auc' not in done:
+            # older batch without AUC: re-evaluate its saved shuffled models on their test sets
+            inds = range(iteration_start, iteration_end)
+            if done.get('shuffled_models') and all(m is not None for m in done['shuffled_models']):
+                done['auc'] = Parallel(n_jobs=shuffles_per_batch)(
+                    delayed(shuffle_auc)(ind, shift, model)
+                    for ind, shift, model in zip(inds, done['roll_shift'], done['shuffled_models']))
+                with open(file_path, 'wb') as handle:
+                    pickle.dump(done, handle,)
+                print('Batch', batch, 'AUC added:', np.round(done['auc'], 3))
+            else:
+                print('Batch', batch, 'has no saved models; AUC cannot be computed')
+        shuffled_aucs.extend(done.get('auc', []))
         print('Batch', batch, 'exists, loaded')
         continue
 
@@ -1017,6 +1056,7 @@ for curr_batch in range(num_batches):
     batch_shuffled_confusion_matrices = []
     shifts = []
     shuffled_models = []
+    batch_aucs = []
 
     shift_ind = range(iteration_start, iteration_end)
 
@@ -1049,16 +1089,30 @@ for curr_batch in range(num_batches):
         
         shuffled_models.append(res[3])
 
+        batch_aucs.append(res[4])
+        shuffled_aucs.append(res[4])
+
         # Compute overall accuracy
         shuffled_accuracies.append(correct_predictions / total_predictions)
 
-    shuffle_summary = {'shuffle_batch': batch, 'permutated_confusion_mat': batch_shuffled_confusion_matrices, 'shap_values': shuffled_shap_values, 'roll_shift': shifts, 'shuffled_models': shuffled_models}
+    shuffle_summary = {'shuffle_batch': batch, 'permutated_confusion_mat': batch_shuffled_confusion_matrices, 'shap_values': shuffled_shap_values, 'roll_shift': shifts, 'shuffled_models': shuffled_models, 'auc': batch_aucs}
     
     with open(batch_filepath, 'wb') as handle:
         pickle.dump(shuffle_summary , handle,)
 
 print('Permuted 95% percentile accuracy: ',
       np.percentile(shuffled_accuracies, 95))
+
+# balanced (macro one-vs-one) AUC of the real model vs the shuffles
+real_auc = balanced_auc(test_y, proba_test)
+if shuffled_aucs:
+    shuffled_aucs = np.array(shuffled_aucs)
+    auc_p = (1 + np.sum(shuffled_aucs >= real_auc)) / (1 + len(shuffled_aucs))
+    print('Balanced AUC: real', round(real_auc, 4), '| shuffled mean', round(shuffled_aucs.mean(), 4),
+          '95th', round(np.percentile(shuffled_aucs, 95), 4), '99th', round(np.percentile(shuffled_aucs, 99), 4),
+          '| p =', round(auc_p, 4), '(', len(shuffled_aucs), 'shuffles )')
+    with open(os.path.join(savedir, 'shuffled_aucs_' + model_filename), 'wb') as handle:
+        pickle.dump({'real_auc': real_auc, 'shuffled_aucs': shuffled_aucs, 'p': auc_p}, handle,)
 
 
 cm_shuffled = np.zeros((3, 3))
