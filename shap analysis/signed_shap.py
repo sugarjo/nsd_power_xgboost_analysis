@@ -89,6 +89,8 @@ def signed_shap(data: dict, contrast: str = "new_vs_repeated", trials: str = "te
     models = data["models"]
     if trials == "error":
         shap, test = models["error_shap_values"], models["error_data"]
+    elif trials == "unanswered":                  # no response: image_category 4/5/6 = new/recent/old
+        shap, test = np.asarray(models["unanswered_shap_values"]), models["unanswered_data"]
     else:
         shap = models["test_shap_values"] if "test_shap_values" in models else models["shap_values"]
         test = models["test_data"]
@@ -97,6 +99,8 @@ def signed_shap(data: dict, contrast: str = "new_vs_repeated", trials: str = "te
     assert shap.shape[:2] == (len(test), len(names))
     assert names == list(data["features"].columns[:-1])
     category = np.abs(test.get_level_values("image_category").to_numpy())
+    if trials == "unanswered":
+        category = category - 3
 
     if contrast == "new_vs_repeated":
         value = shap[..., NEW] - (shap[..., RECENT] + shap[..., OLD]) / 2
@@ -117,9 +121,10 @@ def signed_shap(data: dict, contrast: str = "new_vs_repeated", trials: str = "te
 
     cols = feature_columns(names)
     missing = data["features"].loc[original, names].isna().to_numpy()
-    if trials == "error":                         # index with the true category (1/2/3)
-        test = test.set_levels(np.abs(test.levels[test.names.index("image_category")]),
-                               level="image_category", verify_integrity=False)
+    if trials in ("error", "unanswered"):         # index with the true category (1/2/3)
+        lev = test.levels[test.names.index("image_category")]
+        lev = np.abs(lev) - 3 if trials == "unanswered" else np.abs(lev)
+        test = test.set_levels(lev, level="image_category", verify_integrity=False)
     frame = lambda a: pd.DataFrame(a.astype(np.float32), index=test, columns=cols)
     return {"signed": frame(signed), "contrast": frame(value), "new_vs_rep": frame(value),
             "missing": pd.DataFrame(missing, index=test, columns=cols)}
