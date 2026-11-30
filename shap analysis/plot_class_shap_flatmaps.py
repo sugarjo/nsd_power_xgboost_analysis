@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--cache", type=Path, default=REPO / "data" / "fsaverage")
     ap.add_argument("--versus-rest", action="store_true",
                     help="true class minus the mean of the other two classes, instead of the true class alone")
+    ap.add_argument("--predicted-correctly", action="store_true",
+                    help="only trials the model also predicted as their true type")
     ap.add_argument("--tag", default="")
     ap.add_argument("--out-dir", type=Path, default=HERE / "figures")
     args = ap.parse_args()
@@ -71,11 +73,16 @@ def main():
     cols = feature_columns(names)
     missing = data["features"].loc[test, names].isna().to_numpy()
     category = np.abs(test.get_level_values("image_category").to_numpy()).astype(int)
+    predicted_ok = np.ones(len(test), bool)
+    if args.predicted_correctly:                 # the model's prediction for each test trial
+        pred = m["xgboost"].predict_proba(data["features"].loc[test, names]).argmax(1)
+        predicted_ok = pred == category - 1
+        print("correctly predicted:", ", ".join(f"{n} {predicted_ok[category == c].mean():.0%}" for c, _, n in CLASSES))
 
     regions = None
     maps, rows = {}, []
     for cat, k, name in CLASSES:
-        sel = category == cat
+        sel = (category == cat) & predicted_ok
         val = shap[sel, :, k]
         if args.versus_rest:                   # true class vs the average of the other two
             others = [j for j in range(3) if j != k]
@@ -111,7 +118,8 @@ def main():
     for ax, (name, s) in zip(axes, maps.items()):
         draw_region_map(ax, geo, s, norm, n_labels=args.n_labels, cmap=DIVERGING, regions=regions,
                         rank_outside=True)
-        ax.set_title(f"Correct {name.lower()} trials: SHAP for “{name.lower()}”"
+        ax.set_title(f"Correct {name.lower()} trials{', predicted ' + name.lower() if args.predicted_correctly else ''}:"
+                     f"\nSHAP for “{name.lower()}”"
                      + (" vs the other two" if args.versus_rest else ""), fontsize=11, color=INK, loc="left")
     cax = axes[2].inset_axes([0.45, -0.06, 0.5, 0.03])
     cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=DIVERGING), cax=cax, orientation="horizontal",
@@ -125,7 +133,8 @@ def main():
         if len(coll.get_paths()) > 1000:
             coll.set_rasterized(True)
     fig.text(0.02, -0.02, textwrap.fill(
-        "Correct test-set trials of each type; "
+        "Correct test-set trials of each type"
+        + (" that the model also predicted as that type" if args.predicted_correctly else "") + "; "
         + ("SHAP of the true class's output minus the mean SHAP of the other two classes" if args.versus_rest else
            "SHAP value of the true class's output")
         + " per feature, summed within a "
@@ -135,6 +144,7 @@ def main():
         f"{args.min_subjects}). Shared colour scale ±{vmax:.3f} (largest cortical |value|); "
         f"the {args.n_labels} largest regions per map are named.", 220), fontsize=7.5, color=INK_MUTED, va="top")
     stem = args.out_dir / (f"class_shap_flatmaps{'_versus_rest' if args.versus_rest else ''}"
+                           f"{'_predicted' if args.predicted_correctly else ''}"
                            f"{'_' + args.tag if args.tag else ''}")
     pd.concat(rows).rename_axis("region").to_csv(stem.with_suffix(".csv"))
     for ext in ("svg", "pdf", "png"):
