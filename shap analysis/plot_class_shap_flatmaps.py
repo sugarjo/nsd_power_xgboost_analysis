@@ -2,7 +2,10 @@
 
 For each trial type k (correct test-set trials of that type only) the SHAP
 value of class k's output, i.e. how much each region pushed the model towards
-the correct answer k (> 0 towards k, < 0 away from k). Per trial summed over
+the correct answer k (> 0 towards k, < 0 away from k). With --versus-rest:
+SHAP(k) minus the mean SHAP of the other two classes, which is what changes the
+predicted probability (softmax ignores a shift shared by all three outputs);
+for new trials this equals the new-vs-seen contrast. Per trial summed over
 the region's features (all bands and seconds, or --bands; parcels of a merged
 region summed, missing features left out), averaged over the participant's
 trials of that type, then across participants with the region. One shared
@@ -53,6 +56,8 @@ def main():
     ap.add_argument("--min-subjects", type=int, default=3)
     ap.add_argument("--n-labels", type=int, default=5)
     ap.add_argument("--cache", type=Path, default=REPO / "data" / "fsaverage")
+    ap.add_argument("--versus-rest", action="store_true",
+                    help="true class minus the mean of the other two classes, instead of the true class alone")
     ap.add_argument("--tag", default="")
     ap.add_argument("--out-dir", type=Path, default=HERE / "figures")
     args = ap.parse_args()
@@ -71,7 +76,11 @@ def main():
     maps, rows = {}, []
     for cat, k, name in CLASSES:
         sel = category == cat
-        v = pd.DataFrame(np.where(missing[sel], np.nan, shap[sel, :, k]), index=test[sel], columns=cols)
+        val = shap[sel, :, k]
+        if args.versus_rest:                   # true class vs the average of the other two
+            others = [j for j in range(3) if j != k]
+            val = val - shap[sel][:, :, others].mean(-1)
+        v = pd.DataFrame(np.where(missing[sel], np.nan, val), index=test[sel], columns=cols)
         miss = pd.DataFrame(missing[sel], index=test[sel], columns=cols)
         if args.bands:
             keep = v.columns.get_level_values("band").isin(args.bands)
@@ -102,25 +111,31 @@ def main():
     for ax, (name, s) in zip(axes, maps.items()):
         draw_region_map(ax, geo, s, norm, n_labels=args.n_labels, cmap=DIVERGING, regions=regions,
                         rank_outside=True)
-        ax.set_title(f"Correct {name.lower()} trials: SHAP for “{name.lower()}”", fontsize=11, color=INK, loc="left")
+        ax.set_title(f"Correct {name.lower()} trials: SHAP for “{name.lower()}”"
+                     + (" vs the other two" if args.versus_rest else ""), fontsize=11, color=INK, loc="left")
     cax = axes[2].inset_axes([0.45, -0.06, 0.5, 0.03])
     cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=DIVERGING), cax=cax, orientation="horizontal",
                       extend="both")
     cb.outline.set_visible(False)
     cb.ax.tick_params(labelsize=7, colors=INK_MUTED, length=0)
-    cb.set_label("SHAP for the true class (log-odds); > 0 pushes towards the correct label", fontsize=7.5, color=INK)
+    cb.set_label(("SHAP(true class) − mean SHAP(other classes)" if args.versus_rest else "SHAP for the true class")
+                 + " (log-odds); > 0 pushes towards the correct label", fontsize=7.5, color=INK)
     from matplotlib.collections import PolyCollection
     for coll in fig.findobj(PolyCollection):
         if len(coll.get_paths()) > 1000:
             coll.set_rasterized(True)
     fig.text(0.02, -0.02, textwrap.fill(
-        "Correct test-set trials of each type; SHAP value of the true class's output per feature, summed within a "
+        "Correct test-set trials of each type; "
+        + ("SHAP of the true class's output minus the mean SHAP of the other two classes" if args.versus_rest else
+           "SHAP value of the true class's output")
+        + " per feature, summed within a "
         "region per trial" + (f" over the bands {', '.join(args.bands)}" if args.bands else " over all features")
         + (f" (parcels merged as in {args.merged.name})" if args.merged else "")
         + ", averaged within subject, then across subjects with the region (at least "
         f"{args.min_subjects}). Shared colour scale ±{vmax:.3f} (largest cortical |value|); "
         f"the {args.n_labels} largest regions per map are named.", 220), fontsize=7.5, color=INK_MUTED, va="top")
-    stem = args.out_dir / f"class_shap_flatmaps{'_' + args.tag if args.tag else ''}"
+    stem = args.out_dir / (f"class_shap_flatmaps{'_versus_rest' if args.versus_rest else ''}"
+                           f"{'_' + args.tag if args.tag else ''}")
     pd.concat(rows).rename_axis("region").to_csv(stem.with_suffix(".csv"))
     for ext in ("svg", "pdf", "png"):
         fig.savefig(stem.with_suffix(f".{ext}"), dpi=300 if ext == "png" else 600, bbox_inches="tight")
