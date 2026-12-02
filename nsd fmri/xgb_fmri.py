@@ -290,6 +290,8 @@ def main():
                     help="stop the search after this many evaluations without improvement (sEEG: 50); 0 = no search")
     ap.add_argument("--max-evals", type=int, default=500, help="upper limit of hyperopt evaluations")
     ap.add_argument("--continue-search", action="store_true", help="continue the saved hyperopt Trials")
+    ap.add_argument("--shap-sets", nargs="+", choices=["test", "error", "unanswered"],
+                    default=["test", "error", "unanswered"], help="trial sets to compute SHAP values for")
     ap.add_argument("--background-total", type=int, default=500,
                     help="SHAP background size, split evenly over participant x category (sEEG: 500); "
                          "0 = tree_path_dependent, no background")
@@ -418,6 +420,8 @@ def main():
         else:
             background = None
         for label, x in (("test", test_X), ("error", error_df), ("unanswered", unanswered_df)):
+            if label not in args.shap_sets:
+                continue
             t0 = time.time()
             summary["models"][f"{label}_shap_values"] = shap_values(model, background, x)
             print(f"SHAP {label}: {len(x)} trials, {time.time() - t0:.0f} s")
