@@ -332,7 +332,7 @@ def main():
     ap.add_argument("--merged", type=Path, nargs="?", const=REPO / "electrode coverages" / "figures" / "merged_regions.csv",
                     help="parcel -> merged region table (merge_low_coverage.py); SHAP is summed within merged regions")
     ap.add_argument("--n-labels", type=int, default=6, help="regions named on the map")
-    ap.add_argument("--trials", choices=["test", "error"], default="test",
+    ap.add_argument("--trials", choices=["test", "error", "unanswered"], default="test",
                     help="test set (correct responses) or the error trials")
     ap.add_argument("--vmax-value", type=float, help="fixed map colour scale (e.g. from the correct-trial figure)")
     ap.add_argument("--bar-ylim", type=float, nargs=2, help="fixed y range of the band x second panel")
@@ -360,7 +360,7 @@ def main():
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     absolute = args.measure == "abs"
-    suffix = ("_errors" if args.trials == "error" else "") + ("_abs" if absolute else "") + ("_merged" if args.merged else "")
+    suffix = ({"error": "_errors", "unanswered": "_unanswered"}.get(args.trials, "")) + ("_abs" if absolute else "") + ("_merged" if args.merged else "")
     if args.merged and args.merged.stem != "merged_regions":     # e.g. merged_regions_min4_... -> _merged_min4_...
         suffix += args.merged.stem[len("merged_regions"):]
     suffix += "".join(f"_without_{e}" for e in args.exclude if f"_without_{e}" not in suffix)
@@ -484,7 +484,7 @@ def main():
                  if args.n_labels else "no regions named")
     fig.suptitle(f"How strongly each region, band and second drives the {C['title']} decision"
                  if absolute else f"What drives the model's {C['title']} decision"
-                 + (" on error trials" if args.trials == "error" else ""),
+                 + {"error": " on error trials", "unanswered": " on unanswered trials"}.get(args.trials, ""),
                  fontsize=13, color=INK, x=0.07, ha="left")
     what = (f"|{C['formula']}|, NaN features left out; per trial summed within a "
             "region/band/second, then made absolute, " if absolute else
@@ -493,7 +493,9 @@ def main():
                "B: over all parcels), " if args.parcel_mean else "per trial summed within a region/band/second, "))
     fig.text(0.07, 0.005 - 0.022 * (bool(regions) + (not absolute) + bool(args.parcel_mean)),
              ("Error trials (new images answered old, recent/old images answered new); sign set by the true category, "
-              "so > 0 still pushes towards the true label.\n" if args.trials == "error" else "") +
+              "so > 0 still pushes towards the true label.\n" if args.trials == "error" else
+              "Unanswered trials (no old/new response); sign set by the image's true category.\n"
+              if args.trials == "unanswered" else "") +
              what +
              f"averaged within subject ({C['balance']}), then across {n_subj} subjects.\n" +
              (f"Excluded: {', '.join(args.exclude)}. " if args.exclude else "") +
