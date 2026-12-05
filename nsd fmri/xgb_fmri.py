@@ -65,6 +65,7 @@ import argparse
 import pickle
 import time
 from pathlib import Path
+import os
 
 import numpy as np
 import pandas as pd
@@ -164,7 +165,7 @@ def make_space(kind: str, min_eval_fraction: float) -> dict:
         space |= {
             "max_depth": hp.quniform("max_depth", 1, 35000, 1),
             "learning_rate": hp.uniform("learning_rate", 0, 6),
-            "early_stopping_rounds": hp.quniform("early_stopping_rounds", 100, 35000, 1),
+            "early_stopping_rounds": hp.quniform("early_stopping_rounds", 20, 35000, 1),
             "n_estimators": hp.quniform("n_estimators", 20, 60000, 1),
             "max_delta_step": hp.uniform("max_delta_step", 0, 150),
             "max_leaves": hp.qloguniform("max_leaves", -5, np.log(1500), 1),
@@ -172,13 +173,13 @@ def make_space(kind: str, min_eval_fraction: float) -> dict:
         }
     else:                 # same parameters, ranges feasible for ~100k trials
         space |= {
-            "max_depth": hp.quniform("max_depth", 1, 12, 1),
-            "learning_rate": hp.loguniform("learning_rate", np.log(0.005), np.log(0.5)),
-            "early_stopping_rounds": hp.quniform("early_stopping_rounds", 20, 300, 1),
-            "n_estimators": hp.quniform("n_estimators", 50, 4000, 1),
-            "max_delta_step": hp.uniform("max_delta_step", 0, 10), #increase to 20
-            "max_leaves": hp.qloguniform("max_leaves", np.log(2), np.log(512), 1),
-            "max_bin": hp.qloguniform("max_bin", np.log(16), np.log(512), 1), #increase to 600
+            "max_depth": hp.quniform("max_depth", 1, 35000, 1),
+            "learning_rate": hp.uniform("learning_rate", 0, 6),
+            "early_stopping_rounds": hp.quniform("early_stopping_rounds", 20, 35000, 1),
+            "n_estimators": hp.quniform("n_estimators", 50, 60000, 1),
+            "max_delta_step": hp.uniform("max_delta_step", 0, 150),
+            "max_leaves": hp.qloguniform("max_leaves", -5, np.log(1500), 1),
+            "max_bin": hp.qloguniform("max_bin", np.log(16), np.log(700), 1), 
         }
     return space
 
@@ -282,15 +283,17 @@ def main():
     ap.add_argument("--subjects", type=int, nargs="+", default=list(range(1, 9)))
     ap.add_argument("--hours", type=float, default=3.0, help="recent/consolidated boundary")
     ap.add_argument("--max-lag-days", type=float, help="drop repeats last shown longer ago (13.18 = sEEG range)")
-    ap.add_argument("--hemispheres", choices=["mean", "separate"], default="mean")
+    ap.add_argument("--hemispheres", choices=["mean", "separate"], default="separate")
     ap.add_argument("--psc", action="store_true", help="raw percent signal change instead of session z-scored betas")
     ap.add_argument("--space", choices=["fmri", "ephys"], default="fmri")
     ap.add_argument("--algo", choices=["atpe", "tpe"], default="atpe")
-    ap.add_argument("--patience", type=int, default=50,
+    ap.add_argument("--patience", type=int, default=0,
                     help="stop the search after this many evaluations without improvement (sEEG: 50); 0 = no search")
+    ap.add_argument("--re_calculate", type=int, default=0,
+                help="stop the search after this many evaluations without improvement (sEEG: 50); 0 = no search")
     ap.add_argument("--max-evals", type=int, default=500, help="upper limit of hyperopt evaluations")
     ap.add_argument("--continue-search", action="store_true", help="continue the saved hyperopt Trials")
-    ap.add_argument("--background-total", type=int, default=500,
+    ap.add_argument("--background-total", type=int, default=50,
                     help="SHAP background size, split evenly over participant x category (sEEG: 500); "
                          "0 = tree_path_dependent, no background")
     ap.add_argument("--no-shap", action="store_true")
@@ -354,6 +357,7 @@ def main():
         algo = tpe.suggest
     space = make_space(args.space, min_eval_fraction)
     if args.patience:
+        args.re_calculate = True
         best_loss, since_best = (trials.best_trial["result"]["loss"] if len(trials) else np.inf), 0
         while since_best < args.patience and len(trials) < args.max_evals:
             t0 = time.time()
@@ -375,7 +379,17 @@ def main():
     print("best hyperparameters:", params, "eval_fraction", round(eval_fraction, 4))
 
     # ------------------------------------------------------------------ final model
-    model = fit_model(params, eval_fraction, train_X, train_y, train_g, 42, args.n_jobs)
+    if not args.re_calculate and os.path.exists(f"{out}.pkl"):
+        print('Load preexisting model')
+        with open(f"{out}.pkl", "rb") as f:
+            summary = pickle.load(f)
+
+        model = summary["models"]["xgboost"]
+
+    else:    
+        print('Fit model')
+        model = fit_model(params, eval_fraction, train_X, train_y, train_g, 42, args.n_jobs)
+
     error_df = overall_df[image_labels < 0][features]
     error_y = (-error_df.index.get_level_values("image_category").to_numpy()).astype(int) - 1
     unanswered_df = overall_df[image_labels > 3][features]
