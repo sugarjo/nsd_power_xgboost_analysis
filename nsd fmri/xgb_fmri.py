@@ -96,7 +96,9 @@ def trial_table(beh: Path, hours: float, max_lag_days: float | None) -> pd.DataF
     return b
 
 
-def load_subject(data_dir: Path, subject: int, args, parcels: list[str]) -> pd.DataFrame | None:
+def load_subject(data_dir: Path, subject: int, args, parcels: list[str], prefix: str = "",
+                 offset: int = 0) -> pd.DataFrame | None:
+    """One participant's trials; prefix names the dataset (e.g. 'laion_'), offset keeps strata unique."""
     beh = trial_table(data_dir / f"subj{subject:02d}_responses.tsv", args.hours, args.max_lag_days)
     suffix = "_psc" if args.psc else ""
     parts = []
@@ -116,9 +118,9 @@ def load_subject(data_dir: Path, subject: int, args, parcels: list[str]) -> pd.D
         correct = t["ISCORRECT"]
         # sEEG coding: correct 1/2/3, error -1/-2/-3, no response 4/5/6
         cat = np.where(correct == 1, cat, np.where(correct == 0, -cat, cat + 3))
-        df["subject_stratification"] = 1000 * subject + session
+        df["subject_stratification"] = offset + 1000 * subject + session
         df.index = pd.MultiIndex.from_arrays(
-            [t["73KID"].to_numpy(), t["repetition"].to_numpy(), cat, [f"subj{subject:02d}"] * len(t)],
+            [t["73KID"].to_numpy(), t["repetition"].to_numpy(), cat, [f"{prefix}subj{subject:02d}"] * len(t)],
             names=["pic", "repetition", "image_category", "subject"])
         parts.append(df[(t["type"] != "excluded").to_numpy()])
     if not parts:
@@ -126,22 +128,40 @@ def load_subject(data_dir: Path, subject: int, args, parcels: list[str]) -> pd.D
     return pd.concat(parts)
 
 
+def datasets(args):
+    """(prefix, data folder, participant numbers, stratification offset) per dataset."""
+    out = [] if args.no_nsd else [("", args.data_dir, args.subjects, 0)]
+    for k, spec in enumerate(args.extra_datasets, 1):          # e.g. laion=data/laion
+        name, folder = spec.split("=", 1)
+        folder = Path(folder)
+        numbers = sorted(int(p.name[4:6]) for p in folder.glob("subj*_responses.tsv"))
+        if not numbers:
+            raise SystemExit(f"{folder}: no subjXX_responses.tsv (run the {name} extraction first)")
+        out.append((f"{name}_", folder, numbers, k * 100000))
+    return out
+
+
 def load_all(args) -> pd.DataFrame:
-    parcels = (args.data_dir / "parcels.txt").read_text().split()
+    sets = datasets(args)
+    parcels = (sets[0][1] / "parcels.txt").read_text().split()
+    for _, folder, _, _ in sets[1:]:
+        if (folder / "parcels.txt").read_text().split() != parcels:
+            raise SystemExit(f"{folder}/parcels.txt differs from {sets[0][1]}/parcels.txt")
     frames = []
-    for s in args.subjects:
-        df = load_subject(args.data_dir, s, args, parcels)
-        if df is None:
-            print(f"subj{s:02d}: no data")
-            continue
-        if args.max_trials_per_subject and len(df) > args.max_trials_per_subject:
-            keep = np.sort(np.random.default_rng(0).choice(len(df), args.max_trials_per_subject, replace=False))
-            df = df.iloc[keep]                                   # presentation order kept (for the roll shuffle)
-        c = pd.Series(df.index.get_level_values("image_category")).value_counts()
-        print(f"subj{s:02d}: {df.subject_stratification.nunique()} sessions, correct new/recent/consolidated "
-              f"{c.get(1, 0)}/{c.get(2, 0)}/{c.get(3, 0)}, errors {c[c.index < 0].sum()}, "
-              f"no response {c[c.index > 3].sum()}")
-        frames.append(df)
+    for prefix, folder, numbers, offset in sets:
+        for s in numbers:
+            df = load_subject(folder, s, args, parcels, prefix, offset)
+            if df is None:
+                print(f"{prefix}subj{s:02d}: no data")
+                continue
+            if args.max_trials_per_subject and len(df) > args.max_trials_per_subject:
+                keep = np.sort(np.random.default_rng(0).choice(len(df), args.max_trials_per_subject, replace=False))
+                df = df.iloc[keep]                                   # presentation order kept (for the roll shuffle)
+            c = pd.Series(df.index.get_level_values("image_category")).value_counts()
+            print(f"{prefix}subj{s:02d}: {df.subject_stratification.nunique()} sessions, correct new/recent/consolidated "
+                  f"{c.get(1, 0)}/{c.get(2, 0)}/{c.get(3, 0)}, errors {c[c.index < 0].sum()}, "
+                  f"no response {c[c.index > 3].sum()}")
+            frames.append(df)
     return pd.concat(frames)
 
 
@@ -280,6 +300,9 @@ def main():
     ap.add_argument("--data-dir", type=Path, default=REPO / "data" / "nsd")
     ap.add_argument("--out-dir", type=Path, default=REPO / "data" / "nsd" / "xgb")
     ap.add_argument("--subjects", type=int, nargs="+", default=list(range(1, 9)))
+    ap.add_argument("--extra-datasets", nargs="+", default=[], metavar="NAME=FOLDER",
+                    help="more datasets in the NSD layout, e.g. laion=data/laion (participants found automatically)")
+    ap.add_argument("--no-nsd", action="store_true", help="leave NSD out (e.g. LAION alone)")
     ap.add_argument("--hours", type=float, default=3.0, help="recent/consolidated boundary")
     ap.add_argument("--max-lag-days", type=float, help="drop repeats last shown longer ago (13.18 = sEEG range)")
     ap.add_argument("--hemispheres", choices=["mean", "separate"], default="mean")
@@ -310,7 +333,9 @@ def main():
         args.subjects, args.max_trials_per_subject = [2, 3], 3000
         args.patience, args.max_evals, args.shuffles, args.shuffle_batch = 3, 6, 16, 4
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    name = ("nsd_fmri_xgboost" + (f"_maxlag{args.max_lag_days:g}d" if args.max_lag_days is not None else "")
+    extra = "".join("_" + spec.split("=")[0] for spec in args.extra_datasets)
+    name = (("fmri_xgboost" if args.no_nsd else "nsd_fmri_xgboost") + extra
+            + (f"_maxlag{args.max_lag_days:g}d" if args.max_lag_days is not None else "")
             + ("_hemis" if args.hemispheres == "separate" else "") + ("_psc" if args.psc else "")
             + ("_ephysspace" if args.space == "ephys" else "") + ("_quick" if args.quick else ""))
     out = args.out_dir / name
