@@ -23,8 +23,9 @@ Output (--out-dir, default data/laion), mirroring data/nsd so xgb_fmri.py can re
 Then build_laion_responses.py writes subjXX_responses.tsv from the trial tables.
 Participant numbers: sub-01 -> subj01, sub-03 -> subj03, ... (BIDS numbers kept).
 
-Requires: python -m pip install "laion-fmri @ git+https://github.com/ViCCo-Group/LAION-fMRI.git@main"
-(pulls numpy, h5py, nibabel, pandas, awscli). The FreeSurfer reconstruction of
+Requires: python -m pip install "laion-fmri[template] @ git+https://github.com/ViCCo-Group/LAION-fMRI.git@main"
+(pulls numpy, h5py, nibabel, pandas, awscli; the [template] extra adds nilearn,
+nitransforms and templateflow, needed for the fsaverage projection). The FreeSurfer reconstruction of
 each participant is downloaded once (needed for the surface projection).
 Sessions already extracted are skipped, so the script can be restarted.
 Disk: one session's betas at a time (a few GB); memory: ~3 GB per session.
