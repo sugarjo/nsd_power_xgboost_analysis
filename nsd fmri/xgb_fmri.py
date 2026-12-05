@@ -260,6 +260,23 @@ def shap_values(model, background, X) -> np.ndarray:
     return v.astype(np.float32)
 
 
+def balanced_subsample(x: pd.DataFrame, n_max: int, seed: int = 42) -> pd.DataFrame:
+    """About n_max rows drawn evenly over participant x trial type (|image_category|), presentation order kept;
+    cells with fewer rows are taken whole and the remainder is spread over the other cells."""
+    cell = pd.Series(list(zip(x.index.get_level_values("subject"),
+                              np.abs(x.index.get_level_values("image_category")))), index=range(len(x)))
+    sizes = cell.value_counts()
+    quota = {}
+    left, todo = n_max, sizes.sort_values()
+    for i, (c, n) in enumerate(todo.items()):
+        quota[c] = min(n, left // (len(todo) - i))
+        left -= quota[c]
+    rng = np.random.default_rng(seed)
+    keep = np.concatenate([rng.choice(np.asarray(idx), quota[c], replace=False)
+                           for c, idx in cell.groupby(cell).groups.items()])
+    return x.iloc[np.sort(keep)]
+
+
 def roll_shifts(n: int, n_shuffles: int) -> np.ndarray:
     """Roll shifts as in the sEEG script (n = smallest participant's number of correct trials):
     all shifts 1..n-1 as many whole times as fit, the rest the smallest and largest shifts."""
@@ -316,6 +333,9 @@ def main():
                 help="stop the search after this many evaluations without improvement (sEEG: 50); 0 = no search")
     ap.add_argument("--max-evals", type=int, default=500, help="upper limit of hyperopt evaluations")
     ap.add_argument("--continue-search", action="store_true", help="continue the saved hyperopt Trials")
+    ap.add_argument("--shap-max-trials", type=int, default=0,
+                    help="explain at most this many trials per set, drawn evenly over participant x trial type "
+                         "(0 = all). The model is still trained and evaluated on all trials")
     ap.add_argument("--shap-sets", nargs="+", choices=["test", "error", "unanswered"],
                     default=["test", "error", "unanswered"], help="trial sets to compute SHAP values for")
     ap.add_argument("--background-total", type=int, default=500,
@@ -462,6 +482,9 @@ def main():
             if label not in args.shap_sets:
                 continue
             t0 = time.time()
+            if args.shap_max_trials and len(x) > args.shap_max_trials:
+                x = balanced_subsample(x, args.shap_max_trials)
+                summary["models"][f"{label}_shap_data"] = x.index     # rows of the SHAP values
             summary["models"][f"{label}_shap_values"] = shap_values(model, background, x)
             print(f"SHAP {label}: {len(x)} trials, {time.time() - t0:.0f} s")
             save()

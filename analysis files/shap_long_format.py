@@ -40,9 +40,9 @@ data = pd.read_pickle(file_path)
 merged_areas = pd.read_csv(merged_path, dtype=str)
 
 if trials == "error":
-    shap_values, index = data["models"]["error_shap_values"], data["models"]["error_data"]
+    shap_values, index = data["models"]["error_shap_values"], data["models"].get("error_shap_data", data["models"]["error_data"])
 else:
-    shap_values, index = data["models"]["test_shap_values"], data["models"]["test_data"]
+    shap_values, index = data["models"]["test_shap_values"], data["models"].get("test_shap_data", data["models"]["test_data"])
 
 features = list(data["features"].columns[:-1])          # last column: subject_stratification
 X = data["features"].loc[index]

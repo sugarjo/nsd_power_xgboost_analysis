@@ -88,12 +88,13 @@ def signed_shap(data: dict, contrast: str = "new_vs_repeated", trials: str = "te
     index carries |image_category| so the trial types weigh as for correct trials."""
     models = data["models"]
     if trials == "error":
-        shap, test = models["error_shap_values"], models["error_data"]
+        shap, test = models["error_shap_values"], models.get("error_shap_data", models["error_data"])
     elif trials == "unanswered":                  # no response: image_category 4/5/6 = new/recent/old
-        shap, test = np.asarray(models["unanswered_shap_values"]), models["unanswered_data"]
+        shap, test = (np.asarray(models["unanswered_shap_values"]),
+                      models.get("unanswered_shap_data", models["unanswered_data"]))
     else:
         shap = models["test_shap_values"] if "test_shap_values" in models else models["shap_values"]
-        test = models["test_data"]
+        test = models.get("test_shap_data", models["test_data"])    # subsample explained (--shap-max-trials)
     original = test
     names = list(models["xgboost"].feature_names_in_)
     assert shap.shape[:2] == (len(test), len(names))

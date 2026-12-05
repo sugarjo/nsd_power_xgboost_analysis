@@ -68,7 +68,7 @@ def main():
     data = pd.read_pickle(args.pkl)
     m = data["models"]
     shap = np.asarray(m["test_shap_values"])                       # trials x features x classes
-    test = m["test_data"]
+    test = m.get("test_shap_data", m["test_data"])                # subsample explained (--shap-max-trials)
     names = list(m["xgboost"].feature_names_in_)
     cols = feature_columns(names)
     missing = data["features"].loc[test, names].isna().to_numpy()
