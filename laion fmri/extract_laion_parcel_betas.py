@@ -28,7 +28,7 @@ Requires: python -m pip install "laion-fmri[template] @ git+https://github.com/V
 nitransforms and templateflow, needed for the fsaverage projection). The FreeSurfer reconstruction of
 each participant is downloaded once (needed for the surface projection).
 Sessions already extracted are skipped, so the script can be restarted.
-Disk: one session's betas at a time (a few GB); memory: ~3 GB per session.
+Disk: one session's betas at a time (a few GB); memory: ~4-5 GB (the session's betas are read once).
 
 Example:
   python "laion fmri/extract_laion_parcel_betas.py" --laion-dir /data/laion_fmri --subjects sub-01 sub-03
@@ -84,7 +84,8 @@ def main():
                     help="folder with lh/rh.HCP-MMP1.annot on fsaverage (as used for NSD)")
     ap.add_argument("--subjects", nargs="+", default=SUBJECTS)
     ap.add_argument("--sessions", nargs="+", help="e.g. ses-01 ses-02 (default: all main sessions)")
-    ap.add_argument("--chunk", type=int, default=64, help="trials projected to the surface at a time")
+    ap.add_argument("--chunk", type=int, default=256,
+                    help="trials projected to the surface per call (larger = fewer calls, more memory)")
     ap.add_argument("--n-jobs", type=int, default=4, help="parallel S3 transfers")
     ap.add_argument("--keep", action="store_true", help="keep the downloaded betas")
     args = ap.parse_args()
@@ -117,24 +118,35 @@ def main():
         for ses in todo:
             t0 = time.time()
             download(subject=subject, ses=ses, n_jobs=args.n_jobs)
+            t_dl = time.time()
             sub = load_subject(subject)
             if not sub.has_freesurfer():
                 raise SystemExit(f"{subject}: FreeSurfer recon missing; download(subject, include_freesurfer=True)")
             trials = sub.get_trial_info(session=ses)
-            betas = sub.get_betas(session=ses, streaming=True)          # (n_trials, n_voxels), read lazily
+            betas = np.asarray(sub.get_betas(session=ses), dtype=np.float32)   # whole session, read once
             n = betas.shape[0]
             assert len(trials) == n, (subject, ses, len(trials), n)
+            t_read = time.time()
+            parts = {"lh": [], "rh": []}
+            for start in range(0, n, args.chunk):                   # both hemispheres per call
+                chunk = betas[start:start + args.chunk]
+                proj = sub.to_template(chunk, "fsaverage", fsaverage_density="fsaverage")
+                if not isinstance(proj, dict):                     # one hemisphere per call instead
+                    proj = {hemi: sub.to_template(chunk, "fsaverage", hemi=hemi, fsaverage_density="fsaverage")
+                            for hemi in ("L", "R")}
+                for hemi, h in (("L", "lh"), ("R", "rh")):
+                    parts[h].append(np.asarray(proj[hemi], dtype=np.float32))
+                print(f"    projected trials {start + 1}-{min(start + args.chunk, n)} of {n} "
+                      f"({time.time() - t_read:.0f} s)", flush=True)
+            del betas
+            t_proj = time.time()
             surf = {}
-            for hemi, h in (("L", "lh"), ("R", "rh")):
-                parts = []
-                for start in range(0, n, args.chunk):
-                    chunk = np.asarray(betas[start:start + args.chunk], dtype=np.float32)
-                    parts.append(np.asarray(sub.to_template(chunk, "fsaverage", hemi=hemi,
-                                                            fsaverage_density="fsaverage"), dtype=np.float32))
-                vert = np.concatenate(parts, axis=0)                     # trials x 163842
+            for h in ("lh", "rh"):
+                vert = np.concatenate(parts[h], axis=0)                     # trials x 163842
                 assert vert.shape[1] == len(index[h][0]), (vert.shape, len(index[h][0]))
                 surf[h] = parcel_means(zscore_vertices(vert), index[h][0], len(parcels))
-                del vert, parts
+                del vert
+            del parts
             number_ses = int(ses[4:])
             for h in ("lh", "rh"):
                 tmp = sub_dir / f"session{number_ses:02d}_{h}.tmp.npy"
@@ -145,7 +157,9 @@ def main():
                 ses_dir = args.laion_dir / "derivatives" / "glmsingle-tedana" / subject / ses
                 if ses_dir.exists():
                     shutil.rmtree(ses_dir)
-            print(f"{subject} {ses}: {n} trials, {time.time() - t0:.0f} s", flush=True)
+            print(f"{subject} {ses}: {n} trials, {time.time() - t0:.0f} s (download {t_dl - t0:.0f}, "
+                  f"read {t_read - t_dl:.0f}, projection {t_proj - t_read:.0f}, parcels {time.time() - t_proj:.0f})",
+                  flush=True)
 
 
 if __name__ == "__main__":
